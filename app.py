@@ -1,209 +1,597 @@
+# -*- coding: utf-8 -*-
+"""
+莫菲特報告生成器 V2
+==================
+原作：Warren-Mok (github.com/andytsoigood100/Warren-Mok)
+V2 改動：
+- 輸入改為「現價 + 我的目標價」，自動判斷看好 / 看淡 / 持平
+- 按升跌幅度分 5 級抽句（+5% 同 +300% 唔會再用同一句）
+- 句庫由原來約 50 句擴充到 250+ 句：評級 / 最終評級 / 箴言 / 分析理由 / 風險提示
+- 三種模式：經典版（原格式）/ 加料版 / 癲狗版
+- 一次生成 3 個版本，每個都係可一鍵複製嘅 code block，方便貼去富途牛牛圈
+- 快捷目標價按鈕（-90% … +300%）、富途 $代號$ 格式開關、自定義評級
+
+部署：將呢個檔案覆蓋 repo 入面 Streamlit 指向嘅主檔案（app.py / New.py）即可，
+唔需要額外套件，requirements 只需要 streamlit。
+"""
+
+import random
+from datetime import datetime
+
 import streamlit as st
 
-# Set page configuration
-st.set_page_config(page_title="莫菲特報告生成器",
-                   page_icon="📈",
-                   layout="centered",
-                   initial_sidebar_state="collapsed")
+# ----------------------------------------------------------------------------
+# 句庫
+# 每級：ratings（維持: X）、finals（評級升/降至: X）、quotes（箴言）、
+#       reasons（分析理由，加料/癲狗版）、risks（風險提示，加料/癲狗版）
+# ----------------------------------------------------------------------------
 
-# 初始化 session state 來存儲數據
-if 'report' not in st.session_state:
-    st.session_state.report = ''
-if 'custom_buy_rating' not in st.session_state:
-    st.session_state.custom_buy_rating = ''
-if 'custom_sell_rating' not in st.session_state:
-    st.session_state.custom_sell_rating = ''
-if 'buy_rating' not in st.session_state:
-    st.session_state.buy_rating = '強烈買入'
-if 'sell_rating' not in st.session_state:
-    st.session_state.sell_rating = '賣出'
-if 'show_copy_area' not in st.session_state:
-    st.session_state.show_copy_area = False
+TIERS = {
+    # ================= 看好 =================
+    "bull1": {  # +0% ~ +10% 微升
+        "ratings": [
+            "溫和增持，唔使急，慢慢嚟",
+            "小注怡情，升咗當加餸",
+            "逢低吸納，逢高……都吸納少少",
+            "審慎樂觀，樂觀得嚟好審慎",
+            "輕倉試水，水溫啱啱好",
+            "可以留意，留意到佢升為止",
+            "增持少少，唔好話我冇提你",
+        ],
+        "finals": [
+            "與大市同步，快半步",
+            "跑贏大市一個街口",
+            "由觀望升級做心郁郁",
+            "值得放入自選股第一版",
+            "小升怡情，大升……再算",
+            "唔買唔會死，買咗會開心",
+        ],
+        "quotes": [
+            "財富自由第一步：先唔好輸錢，第二步先諗贏錢。",
+            "升少少唔好嫌，銀行定期都冇呢個息。",
+            "韭菜都有春天，只係春天通常好短。",
+            "唔好睇小 +5%，複利之下，十年後你就係第二個我。",
+            "穩陣唔係冇出息，穩陣係仲有命等下一鋪。",
+        ],
+        "reasons": [
+            "估值回到合理區間，貴就唔貴，便宜就……都唔便宜。",
+            "基本面穩健，穩健到冇乜好講，所以我講估值。",
+            "管理層指引保守，保守到市場要自己加戲。",
+            "現金流轉正，至少唔使再問股東攞錢。",
+        ],
+        "risks": [
+            "最大風險係升得太慢，慢到你中途轉去買 call。",
+            "大市一跌，佢會跟；大市一升，佢未必跟。",
+            "若股價唔升，本報告自動延期，延到升為止。",
+            "留意成交量，冇量嘅升幅都係莊家自己同自己玩。",
+        ],
+    },
+    "bull2": {  # +10% ~ +30%
+        "ratings": [
+            "強烈買入，唔買走寶",
+            "增持，增到自己都驚",
+            "跑贏大盤，跑到大盤喘氣",
+            "回調係特價，特價唔買等幾時",
+            "逢回調加倉，冇回調就追少少",
+            "估值重大重估，啱啱開始",
+            "確信買入，確信到唔使睇圖",
+        ],
+        "finals": [
+            "跑贏大市三條街",
+            "由中性升級做心雄",
+            "時代既選擇，揀中咗你",
+            "食大糊前嘅聽牌階段",
+            "魚翅撈飯，撈緊第一碗",
+            "與大市同步上升，仲要快過佢",
+        ],
+        "quotes": [
+            "別人恐懼我溝貨，別人溝貨我……繼續溝。",
+            "回調唔係跌，係莊家俾你上車嘅機會，唔上就企喺度睇。",
+            "買股最緊要係信念，信念唔夠就用孖展補。",
+            "止賺係多餘，止蝕都係多餘，持有先係藝術。",
+            "你以為你買緊股票，其實你買緊一個故事，故事好聽就值錢。",
+        ],
+        "reasons": [
+            "第二增長曲線成形，第一條曲線唔使再提。",
+            "護城河加深，深到對手要游水過嚟。",
+            "訂單能見度提升，提升到管理層都開始笑。",
+            "毛利率擴張，擴張到分析師要改 model。",
+        ],
+        "risks": [
+            "風險係升得太快，你未買夠佢已經走咗。",
+            "若業績唔及預期，預期就係我啱啱俾你嗰個。",
+            "留意解禁期，股東唔走你先好走……唔係，你唔好走。",
+            "估值已反映部分樂觀，樂觀嗰部分就係你。",
+        ],
+    },
+    "bull3": {  # +30% ~ +100%
+        "ratings": [
+            "訓身買入，訓到唔使瞓",
+            "借爆孖展買入，借到銀行打嚟問候",
+            "All-in，唔 All-in 對唔住個走勢",
+            "升就追，跌就溝，出糧就入貨",
+            "槓桿狂熱，熱到要開冷氣",
+            "極度看多，多到睇唔到風險",
+            "唔買走雞，走雞走足一世",
+        ],
+        "finals": [
+            "贏間廠，廠都未起好",
+            "魚翅撈飯，飯都唔使煮",
+            "跑贏大市九條街，仲要掉頭等佢",
+            "財富自由倒數階段",
+            "終極樂觀信號，信號強到爆燈",
+            "由韭菜升級做鐮刀學徒",
+        ],
+        "quotes": [
+            "高處未算高，心雄既就買埋 call。",
+            "睇錯就長揸，總會返家鄉；睇啱就短炒，驚佢返家鄉。",
+            "別人恐懼我 All-in，別人 All-in 我退休。",
+            "股市最大嘅謊言係「我已經買夠」，永遠都未夠。",
+            "升市唔使分析，分析只會阻住你賺錢。",
+        ],
+        "reasons": [
+            "TAM 大到計唔晒，計唔晒就係最值錢。",
+            "行業龍頭地位鞏固，鞏固到第二名要改名做第三。",
+            "AI 賦能全業務，賦到連茶水間都智能化。",
+            "自由現金流爆發，爆發到要諗點派息先唔會俾人鬧。",
+        ],
+        "risks": [
+            "升到呢度，唔買嘅風險大過買嘅風險。",
+            "若股價回調，嗰啲叫健康回調，唔健康嘅係你個倉。",
+            "留意沽空報告，沽空嘅人通常都係未買到。",
+            "本目標價不設上限，上限由你嘅想像力決定。",
+        ],
+    },
+    "bull4": {  # +100% ~ +300% 翻倍級
+        "ratings": [
+            "十倍孖展，孖展都驚你",
+            "訓身再訓身，訓到唔使起身",
+            "借錢買入，借唔到就賣車買入",
+            "時代既選擇，唔揀就係時代既遺棄",
+            "買入並持有，持有到下一代",
+            "槓桿拉滿，拉到券商打嚟勸你冷靜",
+            "唔買走寶，走寶走足三代",
+        ],
+        "finals": [
+            "贏間廠再贏多間分廠",
+            "魚翅撈飯，撈到要換大碗",
+            "財富自由，自由到唔知做乜好",
+            "由韭菜變莊家，莊家都要叫你大佬",
+            "升到月球，月球都要收泊車費",
+            "食大糊，糊到要分兩枱食",
+        ],
+        "quotes": [
+            "翻倍唔係終點，翻倍係入場券。",
+            "當所有人都話貴，嗰陣先係最平，因為佢哋未買。",
+            "價值投資嘅真諦：買入之後，價值由我定義。",
+            "唔好問我點解升，升就係最好嘅理由。",
+            "韭菜嘅逆襲：由被割，變成割人嗰把鐮刀。",
+        ],
+        "reasons": [
+            "估值模型要重寫，舊 model 已經裝唔落呢個故事。",
+            "生態閉環完成，閉到對手入唔到嚟，你出唔到去。",
+            "定價權在手，加價都係新聞，唔加價都係新聞。",
+            "全球擴張加速，加速到地圖要買新嘅。",
+        ],
+        "risks": [
+            "最大風險係你太早賣，賣完先知原來先啱啱開始。",
+            "若出現回調，請記住：回調係俾你加倉，唔係俾你驚。",
+            "留意自己嘅心臟，股價波動唔傷人，心臟先傷人。",
+            "本報告不保證翻倍，只保證你會心跳加速。",
+        ],
+    },
+    "bull5": {  # +300% 以上 癲狗級
+        "ratings": [
+            "借爆孖展再借爆，借到下世",
+            "訓身買入，連夢入面都加倉",
+            "All-in 再 All-in，All 到冇得再 All",
+            "賣樓買入，樓價邊有佢升得快",
+            "唔買唔係人，買咗唔係普通人",
+            "槓桿開到盡，盡頭係財富自由",
+            "祖墳冒煙級買入",
+        ],
+        "finals": [
+            "贏間廠，順便買埋成個工業邨",
+            "魚翅撈飯，撈到魚翅都要排隊",
+            "財富自由，自由到要請人幫你花錢",
+            "升穿大氣層，NASA 都要俾目標價",
+            "由韭菜變傳奇，傳奇都要寫自傳",
+            "食大糊，糊到賭場要改規矩",
+        ],
+        "quotes": [
+            "當目標價去到呢個位，理性已經唔係必需品，係負擔。",
+            "我唔係睇好隻股，我係睇好我自己嘅眼光。",
+            "升十倍嘅股，通常都係由「邊有可能」開始。",
+            "唔好用市盈率量度夢想，夢想冇市盈率。",
+            "今日你笑我癲，他日你問我點買。",
+        ],
+        "reasons": [
+            "DCF 計唔出，因為未來現金流大到 Excel 溢出。",
+            "行業天花板被捅穿，天花板上面仲有天花板。",
+            "護城河闊到要起橋，橋都要收過橋費。",
+            "管理層 vision 大到，地球已經裝唔落，要講火星。",
+        ],
+        "risks": [
+            "呢個目標價，連我自己都驚。",
+            "若未能達到，請將目標價延期至下一個牛市。",
+            "留意地心吸力，升得太高，跌落嚟會痛。",
+            "本報告純屬信仰，信仰唔需要證據。",
+        ],
+    },
+    # ================= 看淡 =================
+    "bear1": {  # 0% ~ -10% 微跌
+        "ratings": [
+            "溫和減持，減到自己安心",
+            "審慎觀望，觀望到眼瞓",
+            "逢高減磅，逢低……唔好手痕",
+            "中性偏淡，淡到冇味",
+            "輕倉都嫌重",
+            "可以持有，持有到想喊為止",
+            "減持少少，當買個保險",
+        ],
+        "finals": [
+            "跑輸大市一個街口",
+            "由增持降級做心虛",
+            "值得放入自選股最後一版",
+            "小跌怡情，大跌……唔好諗",
+            "與大市同步下跌，快半步",
+            "唔賣唔會死，賣咗會瞓得著",
+        ],
+        "quotes": [
+            "跌少少唔好驚，驚嘅通常都係後面嗰啲。",
+            "止蝕唔係認輸，係留返條命等下一鋪。",
+            "韭菜嘅日常：升就唔捨得賣，跌就唔捨得賣。",
+            "唔好同股票談戀愛，佢唔會記得你。",
+            "觀望都係一種操作，唔操作有時最賺錢。",
+        ],
+        "reasons": [
+            "估值偏高，高到要踮起腳尖先睇到基本面。",
+            "增長放緩，放緩到管理層開始講長期主義。",
+            "競爭加劇，加劇到毛利率要減肥。",
+            "指引保守，保守到市場要自己減戲。",
+        ],
+        "risks": [
+            "上行風險：萬一佢升，你就係嗰個賣咗嘅人。",
+            "若股價反彈，本報告視為技術性反彈，唔好開心太早。",
+            "留意回購，佢回購你就唔好同佢鬥氣。",
+            "本目標價可能太保守，保守到你笑我。",
+        ],
+    },
+    "bear2": {  # -10% ~ -30%
+        "ratings": [
+            "減持，減到唔心痛為止",
+            "沽售評價，沽得快好世界",
+            "極度悲觀，悲觀到要飲涼茶",
+            "反彈係逃命機會，唔逃等幾時",
+            "坐艇警告，艇就嚟開",
+            "唔沽等坐，坐到屁股痛",
+            "看淡，淡到要加鹽",
+        ],
+        "finals": [
+            "跑輸大市三條街",
+            "由中性降級做心慌",
+            "等變大閘蟹，蟹鉗就嚟出",
+            "短線變長線，長線變佛系",
+            "賬戶紅彤彤，莊家放煙花慶祝",
+            "值得放入黑名單第一版",
+        ],
+        "quotes": [
+            "反彈唔係升，係俾你走嘅門，唔走就閂門。",
+            "溝貨溝到最後，溝親嘅係自己個倉。",
+            "新手三步曲：買高、套牢、再溝。",
+            "唔好同趨勢作對，趨勢唔會同你講道理。",
+            "每隻坐艇股，都曾經係某人嘅財富自由夢。",
+        ],
+        "reasons": [
+            "現金流承壓，壓到要同銀行傾感情。",
+            "訂單能見度下降，下降到管理層戴黑超都睇唔清。",
+            "價格戰開打，打到毛利率投降。",
+            "新業務燒錢，燒到舊業務要救火。",
+        ],
+        "risks": [
+            "上行風險：跌得多自然有人抄底，抄底嘅人唔係你。",
+            "若業績超預期，預期低到超咗都唔出奇。",
+            "留意大股東增持，佢增持你先好諗。",
+            "本報告不排除反彈，反彈完再跌都係跌。",
+        ],
+    },
+    "bear3": {  # -30% ~ -60%
+        "ratings": [
+            "接刀，刀刀見血",
+            "接火棒，棒棒燙手",
+            "坐艇，艇去到公海",
+            "割韭菜，割到根都冇",
+            "鐵達尼號，船長叫你跳船",
+            "唔沽等死，沽咗等翻身",
+            "極度悲觀，悲觀到要睇心理醫生",
+        ],
+        "finals": [
+            "等變大閘蟹，蟹都就嚟變標本",
+            "跑輸大市九條街，街都冇埋",
+            "恒大清倉散貨，散到一地都係",
+            "短線變長線，長線變維權，維權變佛系",
+            "輸間廠，廠房都抵押埋",
+            "由股東降級做債主，再降級做苦主",
+        ],
+        "quotes": [
+            "韭菜嘅宿命：割了一茬，還會長出新的一茬，仲要自己送上門。",
+            "主力吃肉，韭菜喝湯；主力撤退，韭菜進場接盤。",
+            "唔好同韭菜談風險，佢哋只關心幾時返家鄉。",
+            "越跌越買，買到彈盡糧絕，糧絕之後仲要借糧。",
+            "股市最大嘅謊言：我係嚟價值投資嘅。",
+        ],
+        "reasons": [
+            "增發陰霾籠罩，籠罩到股東要戴頭盔。",
+            "商譽減值風險上升，上升到會計師都皺眉。",
+            "核心業務萎縮，萎縮到要靠講故事維持股價。",
+            "負債率攀升，攀升到銀行開始收傘。",
+        ],
+        "risks": [
+            "上行風險：跌到呢度，唔排除有勇士抄底，勇士通常都係韭菜。",
+            "若管理層出嚟護盤，請記住護盤唔等於護你。",
+            "留意停牌風險，停牌就真係坐艇坐到天荒地老。",
+            "本目標價可能仲太樂觀，樂觀嗰部分係我嘅善良。",
+        ],
+    },
+    "bear4": {  # -60% ~ -90%
+        "ratings": [
+            "等變恒大牆紙，牆紙都嫌佢薄",
+            "留返啲錢嚟搭巴士都好",
+            "瞓天橋底預備班",
+            "送外賣維生，維生到退休",
+            "點心紙變廢紙，廢紙都唔收",
+            "等破產，破產都排緊隊",
+            "IFC 天台見……見之前記得沽咗先",
+        ],
+        "finals": [
+            "恒大清倉散貨，散貨散到清倉大減價",
+            "輸間廠，連廠牌都輸埋",
+            "等變大閘蟹，蟹殼都冇人要",
+            "跑輸大市九條街，仲要俾大市掉頭笑",
+            "永世做外賣仔，外賣都送唔切",
+            "由股東降級做歷史見證人",
+        ],
+        "quotes": [
+            "一夜暴富係夢想，一夜歸零係現實，現實通常比較準時。",
+            "唔係每棵韭菜都能長成大樹，大部分都被割咗，仲要自己澆水。",
+            "信仰崩塌嗰一刻，你先知自己唔係價值投資，係價值被套。",
+            "股市嘅本質：主力做局，韭菜入局，最後韭菜出局，出局仲要俾入場費。",
+            "再等等，應該會漲返嚟——呢句話，害咗幾多代韭菜。",
+        ],
+        "reasons": [
+            "現金流斷裂，斷到要賣資產續命，資產都唔想續。",
+            "債務到期集中，集中到好似約埋一齊嚟收數。",
+            "審計意見保留，保留到投資者要保留現金。",
+            "核心管理層離職，離職到公司要請獵頭定驚。",
+        ],
+        "risks": [
+            "上行風險：跌到呢個位，技術反彈隨時嚟，嚟完再跌。",
+            "若有白武士入場，白武士通常都係嚟執平貨，唔係救你。",
+            "留意清盤呈請，呈請一出，目標價自動歸零。",
+            "本報告不構成沽空建議，只構成唏噓。",
+        ],
+    },
+    "bear5": {  # -90% 以下 歸零級
+        "ratings": [
+            "等變牆紙，牆紙界嘅傳奇",
+            "歸零預備，零都嫌佢多",
+            "留返啲錢買棺材板都好過買佢",
+            "瞓天橋底，橋底都冇位",
+            "送外賣都還唔清",
+            "等除牌，除牌都係一種解脫",
+            "祖墳冒煙級沽售",
+        ],
+        "finals": [
+            "恒大清倉散貨，散到倉庫都冇埋",
+            "輸間廠，連地皮都輸埋俾人",
+            "等變大閘蟹化石，博物館收藏級",
+            "跑輸大市九條街，街名都改埋",
+            "由股東降級做考古學家",
+            "永世做外賣仔，送到下一代",
+        ],
+        "quotes": [
+            "跌 90% 之後再跌 90%，先係真正嘅深淵。",
+            "韭菜嘅終極目標：由小韭菜變老韭菜，再被割到冇聲出。",
+            "當目標價接近零，分析已經唔重要，唏噓先重要。",
+            "唔好問我點解跌咁多，跌就係最好嘅理由，同升一樣。",
+            "今日你笑我太淡，他日你多謝我救你一命。",
+        ],
+        "reasons": [
+            "持續經營能力成疑，疑到核數師都唔敢簽字。",
+            "資產減值無底洞，洞深到要派探險隊。",
+            "流動性枯竭，枯竭到買賣差價闊過條河。",
+            "重組方案未明，未明到股東要靠占卜。",
+        ],
+        "risks": [
+            "上行風險：殼價值可能仲值少少，少少就係咁多。",
+            "若重組成功，成功嗰陣你可能已經唔喺度。",
+            "留意除牌程序，除牌之後目標價就係回憶。",
+            "本目標價已預留善意，善意唔值錢。",
+        ],
+    },
+    # ================= 持平 =================
+    "flat": {
+        "ratings": [
+            "中性評級，中性到冇性格",
+            "按兵不動，動都費事",
+            "持有，持有到忘記佢存在",
+            "觀望，望到天荒地老",
+            "唔買唔賣，瞓覺最實際",
+        ],
+        "finals": [
+            "維持中性，中性到大市都唔理佢",
+            "與大市同步，原地踏步",
+            "由觀望維持觀望",
+            "值得放入自選股，唔使打開",
+        ],
+        "quotes": [
+            "唔升唔跌嘅股，最考驗人性，因為你會手痕。",
+            "橫行唔係冇方向，係方向未俾你知。",
+            "韭菜最怕唔係跌，係唔郁，因為唔郁就想換馬。",
+            "等待都係操作，唔等就係俾莊家操作。",
+        ],
+        "reasons": [
+            "多空因素抵銷，抵銷到分析師冇嘢好寫。",
+            "估值合理，合理到冇人想買，亦冇人想賣。",
+            "催化劑未到，未到就唯有等，等到催化劑變文物。",
+        ],
+        "risks": [
+            "最大風險係你悶到去買第二隻，然後第二隻跌。",
+            "若突破橫行區間，方向由莊家決定，唔由你決定。",
+            "本目標價維持不變，變嘅係你嘅耐性。",
+        ],
+    },
+}
+
+CREDENTIALS = (
+    "——莫菲特資歷\n"
+    "牛角金會員，惠康 Yuu 資深會員，247fitness 黑金會員，HKTVmall 創始會員，"
+    "麥當奴媽咪會會員，香港大學 space 系畢業，香港理工大學 cc 系畢業。"
+)
 
 
-# 定義生成報告的函數
-def generate_report():
-    company_name = st.session_state.company_name
-    old_price = st.session_state.old_price
-    new_price = st.session_state.new_price
-    rating_change = st.session_state.rating_change
+def tier_of(pct: float) -> str:
+    """按變動百分比揀級別。"""
+    if pct == 0:
+        return "flat"
+    if pct > 0:
+        if pct < 10:
+            return "bull1"
+        if pct < 30:
+            return "bull2"
+        if pct < 100:
+            return "bull3"
+        if pct < 300:
+            return "bull4"
+        return "bull5"
+    if pct > -10:
+        return "bear1"
+    if pct > -30:
+        return "bear2"
+    if pct > -60:
+        return "bear3"
+    if pct > -90:
+        return "bear4"
+    return "bear5"
 
-    # 根據評級變動設置最終評級
-    if rating_change == "上升":
-        final_rating = "與大市同步"
-    elif rating_change == "中性":
-        final_rating = "維持中性"
-    else:  # 下降
-        final_rating = "跑輸大市九條街"
 
-    # 根據價格變化選擇評級
-    if float(new_price) > float(old_price):
-        # 使用買入評級
-        if 'buy_rating' in st.session_state:
-            if st.session_state.buy_rating == "自定義" and 'custom_buy_rating' in st.session_state:
-                rating = st.session_state.custom_buy_rating
-            else:
-                rating = st.session_state.buy_rating
-        else:
-            rating = "強烈買入"
+def _pick(pool, used, rng):
+    """抽一句，盡量唔同 used 入面已用過嘅重複。"""
+    fresh = [x for x in pool if x not in used]
+    choice = rng.choice(fresh if fresh else pool)
+    used.add(choice)
+    return choice
+
+
+def generate_reports(name, current, target, mode="經典版", include_quote=True,
+                     futu_format=False, custom_rating="", count=3, rng=None):
+    """生成 count 個唔同版本嘅報告文字（list[str]）。"""
+    rng = rng or random
+    pct = (target - current) / current * 100 if current else 0.0
+    tier = TIERS[tier_of(pct)]
+    if pct > 0:
+        direction, change_word = "上升", "上升"
+    elif pct < 0:
+        direction, change_word = "下降", "下降"
     else:
-        # 使用沽售評級
-        if 'sell_rating' in st.session_state:
-            if st.session_state.sell_rating == "自定義" and 'custom_sell_rating' in st.session_state:
-                rating = st.session_state.custom_sell_rating
-            else:
-                rating = st.session_state.sell_rating
-        else:
-            rating = "沽售評價"
+        direction, change_word = "持平", "維持"
 
-    # 驗證必填欄位
-    if not company_name:
-        st.error("請填寫公司名稱")
-        return
-
-    # 確保價格是有效數字
-    try:
-        old_price = float(old_price)
-        new_price = float(new_price)
-    except ValueError:
-        st.error("請輸入有效的價格數字")
-        return
-
-    # 確保價格不同
-    if old_price == new_price:
-        st.error("舊價格和新價格不能相同")
-        return
-
-    # 根據價格變化來決定報告內容
-    if old_price > new_price:
-        price_direction = "下降"
-        price_change_text = f"從 {old_price:.2f} 元調整至 {new_price:.2f} 元"
-    else:  # old_price < new_price
-        price_direction = "上升"
-        price_change_text = f"從 {old_price:.2f} 元調整至 {new_price:.2f} 元"
-
-    # 莫菲特的學歷背景
-    background = "牛角金會員，惠康Yuu資深會員，247fitness黑金會員，HKTVmall創始會員，香港大學space系畢業，香港理工大學cc系畢業。"
-
-    # 生成報告文本
-    report = (
-        f"著名投資人莫菲特給予: {company_name} 的目標價格 {price_change_text}，{price_direction}。\n"
-        f"維持 {rating} 評價。\n"
-        f"評級 {rating_change} 至「{final_rating}」。\n\n"
-        f"——莫菲特\n{background}")
-
-    # 保存報告並顯示
-    st.session_state.report = report
-    st.success("報告已生成")
+    display_name = f"${name}$" if futu_format and name else name
+    used = set()
+    reports = []
+    for _ in range(count):
+        rating = custom_rating.strip() or _pick(tier["ratings"], used, rng)
+        final = _pick(tier["finals"], used, rng)
+        lines = [
+            "著名投資人莫菲特給予:",
+            f"{display_name} 的目標價格從 {current:.2f} 元調整至 {target:.2f} 元 "
+            f"（變動: {pct:+.2f}%），{direction}。",
+            "",
+            f"維持: {rating}",
+            (f"評級維持: {final}" if change_word == "維持"
+             else f"評級 {change_word} 至: {final}"),
+        ]
+        if mode in ("加料版", "癲狗版"):
+            lines += [
+                "",
+                f"分析理由: {_pick(tier['reasons'], used, rng)}",
+                f" {_pick(tier['risks'], used, rng)}",
+            ]
+        if include_quote:
+            lines += ["", "——莫菲特箴言", f"> {_pick(tier['quotes'], used, rng)}"]
+        if mode == "癲狗版":
+            lines += ["", CREDENTIALS]
+        reports.append("\n".join(lines))
+    return reports
 
 
-# 定義顯示可複製報告的函數
-def show_copyable_report():
-    report = st.session_state.report
-    if report:
-        st.session_state.show_copy_area = True
-    else:
-        st.warning("沒有報告可供複製")
+# ----------------------------------------------------------------------------
+# Streamlit UI
+# ----------------------------------------------------------------------------
+
+QUICK = [-90, -60, -33, -10, 10, 30, 100, 300]
 
 
-# 設置應用程序標題和介紹
-st.title("莫菲特報告生成器")
-st.write("輸入股票信息，生成莫菲特專業分析報告")
+def main():
+    st.set_page_config(page_title="莫菲特報告生成器 V2", page_icon="📈",
+                       layout="centered", initial_sidebar_state="collapsed")
+    st.title("📈 莫菲特報告生成器 V2")
+    st.caption(f"報告日期: {datetime.now().strftime('%Y年%m月%d日')}　·　金融高級韭菜仔 寞sir 專用")
+    st.write("輸入現價同你嘅目標價，睇好自動出看好句，睇淡自動出看淡句，貼去富途牛牛圈惡搞。")
 
-# 創建輸入部件
-with st.container():
-    st.subheader("基本信息")
-    company_name = st.text_input("公司名稱:", key="company_name")
+    if "target" not in st.session_state:
+        st.session_state.target = 10.0
+    if "reports" not in st.session_state:
+        st.session_state.reports = []
 
+    name = st.text_input("1. 股票名稱 / 代號:", value="蔚來-SW (09866.HK)")
     col1, col2 = st.columns(2)
     with col1:
-        old_price = st.number_input("舊價格 (元):",
-                                    min_value=0.0,
-                                    value=0.0,
-                                    step=0.01,
-                                    format="%.2f",
-                                    key="old_price")
+        current = st.number_input("2. 現價 (元):", min_value=0.0, value=25.0,
+                                  step=0.01, format="%.2f")
     with col2:
-        new_price = st.number_input("新價格 (元):",
-                                    min_value=0.0,
-                                    value=0.0,
-                                    step=0.01,
-                                    format="%.2f",
-                                    key="new_price")
+        target = st.number_input("3. 我的目標價 (元):", min_value=0.0,
+                                 step=0.01, format="%.2f", key="target")
 
-# 評級選項
-with st.container():
-    st.subheader("分析評級")
+    st.caption("快捷目標價（按現價計）：")
+    qcols = st.columns(len(QUICK))
+    for col, q in zip(qcols, QUICK):
+        if col.button(f"{q:+d}%", use_container_width=True):
+            st.session_state.target = round(current * (1 + q / 100), 2)
+            st.rerun()
 
-    # 比較價格變化
-    try:
-        old_price = float(st.session_state.get('old_price', 0))
-        new_price = float(st.session_state.get('new_price', 0))
-        price_comparison = new_price > old_price
-    except:
-        price_comparison = False
+    if current > 0:
+        pct = (target - current) / current * 100
+        mood = "🔴 看好" if pct > 0 else "🟢 看淡" if pct < 0 else "⚪ 持平"
+        st.info(f"{mood}　變動: {pct:+.2f}%　（{current:.2f} → {target:.2f}）")
 
-    # 買入評級選項 (只在新價格 > 舊價格時顯示)
-    buy_options = ['強烈買入', '增持', '跑赢大盤', '訓身買入', '借爆孖展買入', '自定義']
-    sell_options = ['賣出', '沽售評價', '極度悲觀', '等破産', '等變牆紙', 'IFC天台見', '自定義']
+    mode = st.radio("模式:", ["經典版", "加料版", "癲狗版"], horizontal=True,
+                    help="經典版=原格式；加料版=多分析理由+風險提示；癲狗版=再加莫菲特資歷")
+    c1, c2 = st.columns(2)
+    include_quote = c1.checkbox("加莫菲特箴言", value=True)
+    futu_format = c2.checkbox("富途 $代號$ 格式", value=True)
+    with st.expander("自定義「維持」評級（可選，留空就隨機抽）"):
+        custom_rating = st.text_input("自定義評級:", placeholder="例如：接刀 / 借爆孖展買入")
 
-    if price_comparison and old_price != 0 and new_price != 0:
-        st.info("新價格大於舊價格，可選擇買入評級")
-        selected_buy = st.selectbox("買入評級:", buy_options, key="buy_rating")
+    b1, b2 = st.columns(2)
+    if b1.button("生成報告", type="primary", use_container_width=True) or \
+       b2.button("🎲 換一批", use_container_width=True):
+        if not name.strip():
+            st.error("請填寫股票名稱！")
+        elif current <= 0:
+            st.error("現價要大過 0！")
+        else:
+            st.session_state.reports = generate_reports(
+                name.strip(), current, target, mode, include_quote,
+                futu_format, custom_rating)
 
-        # 自定義選項
-        if selected_buy == "自定義":
-            custom_buy = st.text_input("自定義買入評級:", key="custom_buy_rating")
-    elif not price_comparison and old_price != 0 and new_price != 0:
-        st.info("新價格小於舊價格，可選擇沽售評級")
-        selected_sell = st.selectbox("沽售評級:", sell_options, key="sell_rating")
+    for i, report in enumerate(st.session_state.reports, 1):
+        st.markdown(f"### 版本 {i}（撳右上角複製）")
+        st.code(report, language=None)
 
-        # 自定義選項
-        if selected_sell == "自定義":
-            custom_sell = st.text_input("自定義沽售評級:", key="custom_sell_rating")
-    else:
-        st.warning("請先輸入不同的價格以顯示對應的評級選項")
+    st.markdown("---")
+    st.caption("本工具僅供娛樂惡搞，不構成任何投資建議。韭菜有風險，入市需謹慎。")
 
-    # 評級變動選項
-    rating_change = st.radio("評級變動:", ['上升', '中性', '下降'], key="rating_change")
 
-# 操作按鈕
-st.markdown("---")
-col1, col2 = st.columns(2)
-with col1:
-    generate_button = st.button("生成報告",
-                                use_container_width=True,
-                                on_click=generate_report)
-with col2:
-    copy_button = st.button("顯示可複製報告",
-                            use_container_width=True,
-                            on_click=show_copyable_report)
-
-# 報告顯示區域
-if st.session_state.report:
-    st.markdown("### 生成的報告")
-    st.text_area("報告內容",
-                 value=st.session_state.report,
-                 height=150,
-                 key="display_report",
-                 disabled=True,
-                 label_visibility="collapsed")
-    
-    # 顯示報告生成的時間戳作為參考
-    import datetime
-    now = datetime.datetime.now()
-    st.caption(f"報告生成時間: {now.strftime('%Y-%m-%d %H:%M:%S')}")
-    
-    # 顯示可複製的文本區域
-    if st.session_state.show_copy_area:
-        st.markdown("### 複製報告文本")
-        st.info("👇 請從下方文本框中選擇並複製報告")
-        st.text_area("可複製的報告",
-                    value=st.session_state.report,
-                    height=150,
-                    key="copyable_report",
-                    label_visibility="collapsed")
-
-# 添加底部說明
-st.markdown("---")
-st.caption("本應用僅供娛樂，不構成任何投資建議。")
+if __name__ == "__main__":
+    main()
